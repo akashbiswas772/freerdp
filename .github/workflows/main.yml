@@ -7,10 +7,14 @@ jobs:
     runs-on: windows-latest
 
     steps:
-    - name: Connect to Tailscale
-      uses: tailscale/github-action@v2
-      with:
-        authkey: ${{ secrets.TS_AUTHKEY }}
+    - name: Install & Connect Tailscale
+      env:
+        TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+      run: |
+        Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "tailscale.msi"
+        Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /qn" -Wait
+        Start-Sleep -Seconds 5
+        & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$Env:TS_AUTHKEY" --unattended
 
     - name: Enable RDP
       run: |
@@ -21,5 +25,5 @@ jobs:
 
     - name: Show Tailscale IP & Keep Alive
       run: |
-        tailscale ip -4
+        & "C:\Program Files\Tailscale\tailscale.exe" ip -4
         Start-Sleep -Seconds 21000
