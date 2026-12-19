@@ -1,29 +1,89 @@
-name: Tailscale RDP
+name: Tailscale RDP with Proxy
 
-on: [push, workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      proxy_type:
+        description: 'Proxy Type (http or socks5)'
+        required: true
+        default: 'http'
+        type: choice
+        options:
+          - http
+          - socks5
+      proxy_ip:
+        description: 'Proxy IP / Host'
+        required: true
+        type: string
+      proxy_port:
+        description: 'Proxy Port'
+        required: true
+        type: string
+      proxy_user:
+        description: 'Proxy Username (khali rakhun jodi auth na thake)'
+        required: false
+        default: ''
+        type: string
+      proxy_pass:
+        description: 'Proxy Password (khali rakhun jodi auth na thake)'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   build:
     runs-on: windows-latest
 
     steps:
-    - name: Install & Connect Tailscale
-      env:
-        TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
-      run: |
-        Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "tailscale.msi"
-        Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /qn" -Wait
-        Start-Sleep -Seconds 5
-        & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$Env:TS_AUTHKEY" --unattended
+      - name: Install & Connect Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i tailscale.msi /qn" -Wait
+          Start-Sleep -Seconds 5
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$Env:TS_AUTHKEY" --unattended
 
-    - name: Enable RDP
-      run: |
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
-        Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -Value 1
-        Set-LocalUser -Name "runneradmin" -Password (ConvertTo-SecureString -AsPlainText "P@ssw0rd!" -Force)
+      - name: Setup Own Proxy (3proxy Bridge)
+        env:
+          P_TYPE: ${{ github.event.inputs.proxy_type }}
+          P_IP: ${{ github.event.inputs.proxy_ip }}
+          P_PORT: ${{ github.event.inputs.proxy_port }}
+          P_USER: ${{ github.event.inputs.proxy_user }}
+          P_PASS: ${{ github.event.inputs.proxy_pass }}
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/3proxy/3proxy/releases/download/0.9.4/3proxy-0.9.4-x64.zip" -OutFile "3proxy.zip"
+          Expand-Archive -Path "3proxy.zip" -DestinationPath "C:\3proxy" -Force
 
-    - name: Show Tailscale IP & Keep Alive
-      run: |
-        & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-        Start-Sleep -Seconds 21000
+          if ([string]::IsNullOrWhiteSpace($Env:P_USER)) {
+            $parentLine = "parent 1000 $Env:P_TYPE $Env:P_IP $Env:P_PORT"
+          } else {
+            $parentLine = "parent 1000 $Env:P_TYPE $Env:P_IP $Env:P_PORT $Env:P_USER $Env:P_PASS"
+          }
+
+          @"
+          nscache 65536
+          timeouts 1 5 30 60 180 1800 15 60
+          auth none
+          allow *
+          $parentLine
+          proxy -p8080 -i127.0.0.1
+          "@ | Set-Content -Path "C:\3proxy\3proxy.cfg" -Encoding ASCII
+
+          Start-Process -FilePath "C:\3proxy\bin64\3proxy.exe" -ArgumentList "C:\3proxy\3proxy.cfg" -WindowStyle Hidden
+
+          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -Name ProxyEnable -Value 1
+          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -Name ProxyServer -Value "127.0.0.1:8080"
+          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -Name ProxyOverride -Value "100.*;localhost;127.0.0.1;<local>"
+
+      - name: Enable RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -Value 1
+          Set-LocalUser -Name "runneradmin" -Password (ConvertTo-SecureString -AsPlainText "P@ssw0rd!" -Force)
+
+      - name: Show Tailscale IP & Keep Alive
+        run: |
+          & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          Start-Sleep -Seconds 21000
